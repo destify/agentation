@@ -34,6 +34,7 @@ import {
   IconSun,
   IconMoon,
   IconXmarkLarge,
+  IconGitHubAnimated,
 } from "../icons";
 import {
   identifyElement,
@@ -68,11 +69,17 @@ type HoverInfo = {
 
 type OutputDetailLevel = "compact" | "standard" | "detailed" | "forensic";
 
+type GitHubReviewType = "REQUEST_CHANGES" | "APPROVE";
+
 type ToolbarSettings = {
   outputDetail: OutputDetailLevel;
   autoClearAfterCopy: boolean;
   annotationColor: string;
   blockInteractions: boolean;
+  githubToken: string;
+  githubRepo: string;
+  githubPrNumber: string;
+  githubReviewType: GitHubReviewType;
 };
 
 const DEFAULT_SETTINGS: ToolbarSettings = {
@@ -80,6 +87,10 @@ const DEFAULT_SETTINGS: ToolbarSettings = {
   autoClearAfterCopy: false,
   annotationColor: "#3c82f7",
   blockInteractions: false,
+  githubToken: "",
+  githubRepo: "",
+  githubPrNumber: "",
+  githubReviewType: "REQUEST_CHANGES",
 };
 
 const OUTPUT_DETAIL_OPTIONS: { value: OutputDetailLevel; label: string }[] = [
@@ -294,6 +305,17 @@ export function PageFeedbackToolbarCSS({
     nearbyElements?: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [sentToGitHub, setSentToGitHub] = useState(false);
+  const [sendingToGitHub, setSendingToGitHub] = useState(false);
+  const [githubError, setGithubError] = useState<string | null>(null);
+  const [githubRepos, setGithubRepos] = useState<
+    { full_name: string; name: string }[]
+  >([]);
+  const [githubPRs, setGithubPRs] = useState<
+    { number: number; title: string }[]
+  >([]);
+  const [loadingRepos, setLoadingRepos] = useState(false);
+  const [loadingPRs, setLoadingPRs] = useState(false);
   const [cleared, setCleared] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [hoveredMarkerId, setHoveredMarkerId] = useState<string | null>(null);
@@ -1370,6 +1392,77 @@ export function PageFeedbackToolbarCSS({
     copyToClipboard,
   ]);
 
+  // Check if GitHub is configured
+  const isGitHubConfigured =
+    settings.githubToken &&
+    settings.githubRepo &&
+    settings.githubPrNumber;
+
+  // Send to GitHub as PR review
+  const sendToGitHub = useCallback(async () => {
+    if (!isGitHubConfigured) {
+      setGithubError("GitHub not configured. Check settings.");
+      setTimeout(() => setGithubError(null), 3000);
+      return;
+    }
+
+    const output = generateOutput(annotations, pathname, settings.outputDetail);
+    if (!output) return;
+
+    setSendingToGitHub(true);
+    setGithubError(null);
+
+    try {
+      const response = await fetch(
+        `https://api.github.com/repos/${settings.githubRepo}/pulls/${settings.githubPrNumber}/reviews`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${settings.githubToken}`,
+            Accept: "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+          body: JSON.stringify({
+            body: output,
+            event: settings.githubReviewType,
+          }),
+        },
+      );
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(
+          errorData.message || `GitHub API error: ${response.status}`,
+        );
+      }
+
+      setSentToGitHub(true);
+      setTimeout(() => setSentToGitHub(false), 2000);
+
+      if (settings.autoClearAfterCopy) {
+        setTimeout(() => clearAll(), 500);
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Failed to send to GitHub";
+      setGithubError(message);
+      setTimeout(() => setGithubError(null), 3000);
+    } finally {
+      setSendingToGitHub(false);
+    }
+  }, [
+    annotations,
+    pathname,
+    settings.outputDetail,
+    settings.autoClearAfterCopy,
+    settings.githubToken,
+    settings.githubRepo,
+    settings.githubPrNumber,
+    isGitHubConfigured,
+    clearAll,
+  ]);
+
   // Toolbar dragging - mousemove and mouseup
   useEffect(() => {
     if (!dragStartPos) return;
@@ -1525,6 +1618,89 @@ export function PageFeedbackToolbarCSS({
     window.addEventListener("resize", constrainPosition);
     return () => window.removeEventListener("resize", constrainPosition);
   }, [toolbarPosition, isActive]);
+
+  // Fetch GitHub repos when token changes
+  useEffect(() => {
+    if (!settings.githubToken) {
+      setGithubRepos([]);
+      return;
+    }
+
+    const fetchRepos = async () => {
+      setLoadingRepos(true);
+      try {
+        const response = await fetch(
+          "https://api.github.com/user/repos?sort=updated&per_page=100",
+          {
+            headers: {
+              Authorization: `Bearer ${settings.githubToken}`,
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+            },
+          },
+        );
+        if (response.ok) {
+          const data = await response.json();
+          setGithubRepos(
+            data.map((r: { full_name: string; name: string }) => ({
+              full_name: r.full_name,
+              name: r.name,
+            })),
+          );
+        } else {
+          setGithubRepos([]);
+        }
+      } catch {
+        setGithubRepos([]);
+      } finally {
+        setLoadingRepos(false);
+      }
+    };
+
+    const timeout = setTimeout(fetchRepos, 500);
+    return () => clearTimeout(timeout);
+  }, [settings.githubToken]);
+
+  // Fetch GitHub PRs when repo changes
+  useEffect(() => {
+    if (!settings.githubToken || !settings.githubRepo) {
+      setGithubPRs([]);
+      return;
+    }
+
+    const fetchPRs = async () => {
+      setLoadingPRs(true);
+      try {
+        const response = await fetch(
+          `https://api.github.com/repos/${settings.githubRepo}/pulls?state=open&per_page=100`,
+          {
+            headers: {
+              Authorization: `Bearer ${settings.githubToken}`,
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+            },
+          },
+        );
+        if (response.ok) {
+          const data = await response.json();
+          setGithubPRs(
+            data.map((pr: { number: number; title: string }) => ({
+              number: pr.number,
+              title: pr.title,
+            })),
+          );
+        } else {
+          setGithubPRs([]);
+        }
+      } catch {
+        setGithubPRs([]);
+      } finally {
+        setLoadingPRs(false);
+      }
+    };
+
+    fetchPRs();
+  }, [settings.githubToken, settings.githubRepo]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -1698,6 +1874,25 @@ export function PageFeedbackToolbarCSS({
               data-active={copied}
             >
               <IconCopyAnimated size={24} copied={copied} />
+            </button>
+
+            <button
+              className={`${styles.controlButton} ${!isDarkMode ? styles.light : ""}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                sendToGitHub();
+              }}
+              disabled={!hasAnnotations || sendingToGitHub}
+              title={
+                githubError
+                  ? githubError
+                  : !isGitHubConfigured
+                    ? "GitHub not configured (check settings)"
+                    : "Send feedback to GitHub PR"
+              }
+              data-active={sentToGitHub}
+            >
+              <IconGitHubAnimated size={24} sent={sentToGitHub} />
             </button>
 
             <button
@@ -1920,6 +2115,97 @@ export function PageFeedbackToolbarCSS({
                   Block page interactions
                 </span>
               </label>
+            </div>
+
+            <div className={styles.settingsSection}>
+              <div
+                className={`${styles.settingsLabel} ${!isDarkMode ? styles.light : ""}`}
+                style={{ marginBottom: "0.5rem" }}
+              >
+                GitHub Integration
+                <span
+                  className={styles.helpIcon}
+                  data-tooltip="Configure to send feedback as PR comments"
+                >
+                  <IconHelp size={20} />
+                </span>
+              </div>
+              <input
+                type="password"
+                placeholder="GitHub Token"
+                value={settings.githubToken}
+                onChange={(e) =>
+                  setSettings((s) => ({
+                    ...s,
+                    githubToken: e.target.value,
+                    githubRepo: "",
+                    githubPrNumber: "",
+                  }))
+                }
+                className={`${styles.settingsInput} ${!isDarkMode ? styles.light : ""}`}
+              />
+              <select
+                value={settings.githubRepo}
+                onChange={(e) =>
+                  setSettings((s) => ({
+                    ...s,
+                    githubRepo: e.target.value,
+                    githubPrNumber: "",
+                  }))
+                }
+                disabled={!settings.githubToken || loadingRepos}
+                className={`${styles.settingsSelect} ${!isDarkMode ? styles.light : ""}`}
+              >
+                <option value="">
+                  {loadingRepos
+                    ? "Loading repos..."
+                    : githubRepos.length === 0
+                      ? "Enter token first"
+                      : "Select repository"}
+                </option>
+                {githubRepos.map((repo) => (
+                  <option key={repo.full_name} value={repo.full_name}>
+                    {repo.full_name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={settings.githubPrNumber}
+                onChange={(e) =>
+                  setSettings((s) => ({ ...s, githubPrNumber: e.target.value }))
+                }
+                disabled={!settings.githubRepo || loadingPRs}
+                className={`${styles.settingsSelect} ${!isDarkMode ? styles.light : ""}`}
+              >
+                <option value="">
+                  {loadingPRs
+                    ? "Loading PRs..."
+                    : githubPRs.length === 0
+                      ? settings.githubRepo
+                        ? "No open PRs"
+                        : "Select repo first"
+                      : "Select PR"}
+                </option>
+                {githubPRs.map((pr) => (
+                  <option key={pr.number} value={String(pr.number)}>
+                    #{pr.number}: {pr.title.slice(0, 40)}
+                    {pr.title.length > 40 ? "..." : ""}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={settings.githubReviewType}
+                onChange={(e) =>
+                  setSettings((s) => ({
+                    ...s,
+                    githubReviewType: e.target.value as GitHubReviewType,
+                  }))
+                }
+                className={`${styles.settingsSelect} ${!isDarkMode ? styles.light : ""}`}
+              >
+                <option value="REQUEST_CHANGES">Request Changes</option>
+                <option value="APPROVE">Approve</option>
+              </select>
             </div>
           </div>
         </div>
