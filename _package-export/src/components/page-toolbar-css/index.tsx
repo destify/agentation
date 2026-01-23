@@ -34,6 +34,7 @@ import {
   IconSun,
   IconMoon,
   IconXmarkLarge,
+  IconGitHubAnimated,
 } from "../icons";
 import {
   identifyElement,
@@ -73,6 +74,9 @@ type ToolbarSettings = {
   autoClearAfterCopy: boolean;
   annotationColor: string;
   blockInteractions: boolean;
+  githubToken: string;
+  githubRepo: string;
+  githubPrNumber: string;
 };
 
 const DEFAULT_SETTINGS: ToolbarSettings = {
@@ -80,6 +84,9 @@ const DEFAULT_SETTINGS: ToolbarSettings = {
   autoClearAfterCopy: false,
   annotationColor: "#3c82f7",
   blockInteractions: false,
+  githubToken: "",
+  githubRepo: "",
+  githubPrNumber: "",
 };
 
 const OUTPUT_DETAIL_OPTIONS: { value: OutputDetailLevel; label: string }[] = [
@@ -294,6 +301,9 @@ export function PageFeedbackToolbarCSS({
     nearbyElements?: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [sentToGitHub, setSentToGitHub] = useState(false);
+  const [sendingToGitHub, setSendingToGitHub] = useState(false);
+  const [githubError, setGithubError] = useState<string | null>(null);
   const [cleared, setCleared] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [hoveredMarkerId, setHoveredMarkerId] = useState<string | null>(null);
@@ -1370,6 +1380,74 @@ export function PageFeedbackToolbarCSS({
     copyToClipboard,
   ]);
 
+  // Check if GitHub is configured
+  const isGitHubConfigured =
+    settings.githubToken &&
+    settings.githubRepo &&
+    settings.githubPrNumber;
+
+  // Send to GitHub
+  const sendToGitHub = useCallback(async () => {
+    if (!isGitHubConfigured) {
+      setGithubError("GitHub not configured. Check settings.");
+      setTimeout(() => setGithubError(null), 3000);
+      return;
+    }
+
+    const output = generateOutput(annotations, pathname, settings.outputDetail);
+    if (!output) return;
+
+    setSendingToGitHub(true);
+    setGithubError(null);
+
+    try {
+      const response = await fetch(
+        `https://api.github.com/repos/${settings.githubRepo}/issues/${settings.githubPrNumber}/comments`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${settings.githubToken}`,
+            Accept: "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+          body: JSON.stringify({ body: output }),
+        },
+      );
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(
+          errorData.message || `GitHub API error: ${response.status}`,
+        );
+      }
+
+      setSentToGitHub(true);
+      setTimeout(() => setSentToGitHub(false), 2000);
+
+      if (settings.autoClearAfterCopy) {
+        setTimeout(() => clearAll(), 500);
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Failed to send to GitHub";
+      setGithubError(message);
+      setTimeout(() => setGithubError(null), 3000);
+    } finally {
+      setSendingToGitHub(false);
+    }
+  }, [
+    annotations,
+    pathname,
+    settings.outputDetail,
+    settings.autoClearAfterCopy,
+    settings.githubToken,
+    settings.githubRepo,
+    settings.githubPrNumber,
+    isGitHubConfigured,
+    clearAll,
+  ]);
+
   // Toolbar dragging - mousemove and mouseup
   useEffect(() => {
     if (!dragStartPos) return;
@@ -1704,6 +1782,25 @@ export function PageFeedbackToolbarCSS({
               className={`${styles.controlButton} ${!isDarkMode ? styles.light : ""}`}
               onClick={(e) => {
                 e.stopPropagation();
+                sendToGitHub();
+              }}
+              disabled={!hasAnnotations || sendingToGitHub}
+              title={
+                githubError
+                  ? githubError
+                  : !isGitHubConfigured
+                    ? "GitHub not configured (check settings)"
+                    : "Send feedback to GitHub PR"
+              }
+              data-active={sentToGitHub}
+            >
+              <IconGitHubAnimated size={24} sent={sentToGitHub} />
+            </button>
+
+            <button
+              className={`${styles.controlButton} ${!isDarkMode ? styles.light : ""}`}
+              onClick={(e) => {
+                e.stopPropagation();
                 clearAll();
               }}
               disabled={!hasAnnotations}
@@ -1920,6 +2017,48 @@ export function PageFeedbackToolbarCSS({
                   Block page interactions
                 </span>
               </label>
+            </div>
+
+            <div className={styles.settingsSection}>
+              <div
+                className={`${styles.settingsLabel} ${!isDarkMode ? styles.light : ""}`}
+                style={{ marginBottom: "0.5rem" }}
+              >
+                GitHub Integration
+                <span
+                  className={styles.helpIcon}
+                  data-tooltip="Configure to send feedback as PR comments"
+                >
+                  <IconHelp size={20} />
+                </span>
+              </div>
+              <input
+                type="password"
+                placeholder="GitHub Token"
+                value={settings.githubToken}
+                onChange={(e) =>
+                  setSettings((s) => ({ ...s, githubToken: e.target.value }))
+                }
+                className={`${styles.settingsInput} ${!isDarkMode ? styles.light : ""}`}
+              />
+              <input
+                type="text"
+                placeholder="owner/repo"
+                value={settings.githubRepo}
+                onChange={(e) =>
+                  setSettings((s) => ({ ...s, githubRepo: e.target.value }))
+                }
+                className={`${styles.settingsInput} ${!isDarkMode ? styles.light : ""}`}
+              />
+              <input
+                type="text"
+                placeholder="PR Number"
+                value={settings.githubPrNumber}
+                onChange={(e) =>
+                  setSettings((s) => ({ ...s, githubPrNumber: e.target.value }))
+                }
+                className={`${styles.settingsInput} ${!isDarkMode ? styles.light : ""}`}
+              />
             </div>
           </div>
         </div>
