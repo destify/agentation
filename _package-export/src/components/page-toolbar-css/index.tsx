@@ -69,6 +69,8 @@ type HoverInfo = {
 
 type OutputDetailLevel = "compact" | "standard" | "detailed" | "forensic";
 
+type GitHubReviewType = "REQUEST_CHANGES" | "APPROVE";
+
 type ToolbarSettings = {
   outputDetail: OutputDetailLevel;
   autoClearAfterCopy: boolean;
@@ -77,6 +79,7 @@ type ToolbarSettings = {
   githubToken: string;
   githubRepo: string;
   githubPrNumber: string;
+  githubReviewType: GitHubReviewType;
 };
 
 const DEFAULT_SETTINGS: ToolbarSettings = {
@@ -87,6 +90,7 @@ const DEFAULT_SETTINGS: ToolbarSettings = {
   githubToken: "",
   githubRepo: "",
   githubPrNumber: "",
+  githubReviewType: "REQUEST_CHANGES",
 };
 
 const OUTPUT_DETAIL_OPTIONS: { value: OutputDetailLevel; label: string }[] = [
@@ -1394,7 +1398,7 @@ export function PageFeedbackToolbarCSS({
     settings.githubRepo &&
     settings.githubPrNumber;
 
-  // Send to GitHub
+  // Send to GitHub as PR review
   const sendToGitHub = useCallback(async () => {
     if (!isGitHubConfigured) {
       setGithubError("GitHub not configured. Check settings.");
@@ -1410,7 +1414,7 @@ export function PageFeedbackToolbarCSS({
 
     try {
       const response = await fetch(
-        `https://api.github.com/repos/${settings.githubRepo}/issues/${settings.githubPrNumber}/comments`,
+        `https://api.github.com/repos/${settings.githubRepo}/pulls/${settings.githubPrNumber}/reviews`,
         {
           method: "POST",
           headers: {
@@ -1419,7 +1423,10 @@ export function PageFeedbackToolbarCSS({
             "Content-Type": "application/json",
             "X-GitHub-Api-Version": "2022-11-28",
           },
-          body: JSON.stringify({ body: output }),
+          body: JSON.stringify({
+            body: output,
+            event: settings.githubReviewType,
+          }),
         },
       );
 
@@ -2185,6 +2192,19 @@ export function PageFeedbackToolbarCSS({
                     {pr.title.length > 40 ? "..." : ""}
                   </option>
                 ))}
+              </select>
+              <select
+                value={settings.githubReviewType}
+                onChange={(e) =>
+                  setSettings((s) => ({
+                    ...s,
+                    githubReviewType: e.target.value as GitHubReviewType,
+                  }))
+                }
+                className={`${styles.settingsSelect} ${!isDarkMode ? styles.light : ""}`}
+              >
+                <option value="REQUEST_CHANGES">Request Changes</option>
+                <option value="APPROVE">Approve</option>
               </select>
             </div>
           </div>
